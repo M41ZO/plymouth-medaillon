@@ -137,11 +137,18 @@ plymouth-medaillon/
     ├── shadow.png  entry.png  dot.png  bar.png
 ```
 
+## Crédits
+
+Logo : © [La Capsule](https://github.com/lacapsule), chantier d'insertion
+numérique à Morlaix, utilisé avec autorisation. Il n'est sous aucune licence
+libre à ce jour : toute réutilisation demande l'accord de La Capsule.
+
 ## Licence
 
 Le code (scripts Python et script Plymouth) est un logiciel libre, distribué
 sous la licence **GNU GPL version 3 ou ultérieure** (voir [`LICENSE`](LICENSE)).
 
 Le logo (`source/logo.png`) et les images qui en sont tirées (`logo-*.png`,
-aperçus) ne sont pas couverts par cette licence. Pour redistribuer une version
-modifiée du thème, remplacez-les par votre propre logo.
+aperçus) **ne sont pas couverts par cette licence** (voir
+[Crédits](#crédits)). Pour redistribuer une version modifiée du thème,
+remplacez-les par votre propre logo.
