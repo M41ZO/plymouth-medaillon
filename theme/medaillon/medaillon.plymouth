@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=Medaillon
+Description=Médaillon suspendu avec reflet métallique animé
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/medaillon
+ScriptFile=/usr/share/plymouth/themes/medaillon/medaillon.script

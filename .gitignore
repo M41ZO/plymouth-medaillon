@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Journaux de test Plymouth
+*.log
+
+# Fichiers d'éditeurs et du système
+*~
+*.swp
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Sources graphiques de travail (seul source/logo.png est publié)
+*.psd
+*.xcf
+*.kra

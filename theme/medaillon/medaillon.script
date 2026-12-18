@@ -1,0 +1,511 @@
+# ============================================================================
+#  Médaillon : thème Plymouth (plugin « script »)
+#  Médaillon suspendu (balancier) + reflet métallique pré-rendu + ombre portée.
+#  Images produites par generate.py. Prévu pour Plymouth 0.9.5 (Mint 21)
+#  et 24.x (Mint 22) : les fonctions récentes sont appelées seulement si présentes.
+# ============================================================================
+
+# ------------------------------------------------------------- RÉGLAGES ----
+MEDALLION_HEIGHT = 0.28;   # hauteur du médaillon / hauteur d'écran (0.25 à 0.30)
+MEDALLION_MAX_PX = 520;    # plafond en pixels (limite la RAM en 4K) ; 0 = aucun
+CENTER_Y         = 0.45;   # centre vertical du médaillon (0 = haut, 1 = bas)
+
+SWING_DEG        = 1.6;    # amplitude du balancier, degrés (<= GEN_SWING_MAX_DEG)
+SWING_PX         = 2.5;    # déplacement horizontal max, px à 1080p
+SWING_PERIOD     = 5.0;    # période du balancier, s (4 à 6)
+
+SHINE_DURATION   = 3.0;    # durée d'un passage du reflet, s (= vitesse)
+SHINE_PAUSE      = 1.5;    # pause entre deux passages, s
+SHINE_OPACITY    = 0.35;   # opacité max du reflet (0.30 à 0.40)
+SHINE_DELAY      = 0.6;    # délai avant le premier reflet, s
+SHINE_SYNC       = 0.06;   # le reflet avance/recule avec l'inclinaison (fraction de course)
+SHINE_TILT_GAIN  = 0.20;   # variation d'intensité du reflet avec l'inclinaison
+SHINE_SMOOTH     = 1;      # 1 = fondu entre images voisines (plus fluide), 0 = non
+SHINE_CACHE      = 1;      # 1 = garde les images du reflet en RAM ; 0 = recharge (moins de RAM, plus de CPU)
+
+FADE_IN          = 0.5;    # fondu d'entrée, s
+SHADOW_OPACITY   = 1.0;    # multiplicateur d'opacité de l'ombre
+SHADOW_PARALLAX  = 0.5;    # l'ombre suit le balancier à 50 %
+
+# Fond : dégradé vertical (composantes 0..1). Mêmes valeurs haut/bas = uni.
+BG_TOP_R = 0.067; BG_TOP_G = 0.071; BG_TOP_B = 0.180;
+BG_BOT_R = 0.012; BG_BOT_G = 0.012; BG_BOT_B = 0.035;
+
+PROGRESS_STYLE   = "bar";  # "bar" (fine barre), "dots" (3 points) ou "none"
+SHOW_STATUS      = 0;      # 1 = afficher les messages d'état (SetUpdateStatusFunction)
+FIELD_Y          = 0.82;   # position verticale du champ mot de passe (0..1)
+FONT_FAMILY      = "Sans";
+FONT_SIZE        = 11;     # taille à 1080p, adaptée à la résolution
+TEXT_R = 0.80; TEXT_G = 0.82; TEXT_B = 0.90;
+REFRESH_FPS      = 30;     # pris en compte par Plymouth >= 22 ; sinon 50 fps
+
+# --- BEGIN GENERATED (generate.py) : ne pas éditer à la main ---
+GEN_SWING_MAX_DEG  = 2.0;
+GEN_SWING_STEP_DEG = 0.25;
+GEN_LOGO_COUNT     = 17;
+GEN_SHINE_FRAMES   = 60;
+GEN_PADDING        = 0.07;
+# --- END GENERATED ---
+
+# ----------------------------------------------------------- OUTILS --------
+# NB : en script Plymouth, un nom simple utilisé dans une fonction désigne la
+# variable globale si elle existe ; les temporaires sont donc déclarées local.
+
+fun ifloor (v) {
+  local.r = Math.Int(v);
+  if (r > v) r = r - 1;
+  return r;
+}
+
+fun iround (v) {
+  return ifloor(v + 0.5);
+}
+
+fun clamp (v, lo, hi) {
+  local.r = v;
+  if (r < lo) r = lo;
+  if (r > hi) r = hi;
+  return r;
+}
+
+fun smooth (v) {
+  local.x = clamp(v, 0, 1);
+  return x * x * (3 - 2 * x);
+}
+
+# Bord gauche (px de base) de l'image de reflet i : MÊME formule que generate.py.
+fun shine_left (i) {
+  return ifloor(-SHINE_W + i * (BASE_W + SHINE_W) / (GEN_SHINE_FRAMES - 1));
+}
+
+# ---------------------------------------------------------- HORLOGE --------
+tick = 0;
+tick_rate = 50;                                  # défaut du plugin script
+if (Plymouth.SetRefreshRate) {
+  Plymouth.SetRefreshRate(REFRESH_FPS);
+  tick_rate = REFRESH_FPS;
+}
+
+run_mode = Plymouth.GetMode();                   # "boot", "shutdown", "reboot"...
+progress_style = PROGRESS_STYLE;
+if (run_mode != "boot" && progress_style == "bar") progress_style = "dots";
+
+# ------------------------------------------------- IMAGES / CACHES ---------
+probe = Image("logo-0.png");
+BASE_W = probe.GetWidth();
+BASE_H = probe.GetHeight();
+probe = Image("shine-0.png");
+SHINE_W = probe.GetWidth();
+probe = 0;
+bar_raw = Image("bar.png");
+dot_raw = Image("dot.png");
+entry_raw = Image("entry.png");
+
+# Les images mises à l'échelle sont chargées à la demande puis gardées en cache
+# (pas de pic de chargement au démarrage). layout_gen invalide le cache si la
+# résolution change (hotplug, passage simpledrm -> pilote KMS).
+for (gi = 0; gi < GEN_LOGO_COUNT; gi++) { logo_gen[gi] = -1; logo_img[gi] = 0; }
+for (gi = 0; gi < GEN_SHINE_FRAMES; gi++) { shine_gen[gi] = -1; shine_img[gi] = 0; }
+layout_gen = 0;
+
+fun get_logo (k) {
+  local.img = 0;
+  if (logo_gen[k] != layout_gen) {
+    img = Image("logo-" + k + ".png");
+    logo_img[k] = img.Scale(LOGO_W, LOGO_H);
+    logo_gen[k] = layout_gen;
+  }
+  return logo_img[k];
+}
+
+fun get_shine (i) {
+  local.img = 0;
+  if (shine_gen[i] != layout_gen) {
+    img = Image("shine-" + i + ".png");
+    shine_img[i] = img.Scale(SHINE_DW, LOGO_H);
+    if (SHINE_CACHE) shine_gen[i] = layout_gen;
+  }
+  return shine_img[i];
+}
+
+# ------------------------------------------------------------ SPRITES ------
+shadow_sprite = Sprite();  shadow_sprite.SetZ(1);  shadow_sprite.SetOpacity(0);
+logo_sprite   = Sprite();  logo_sprite.SetZ(2);    logo_sprite.SetOpacity(0);
+for (gi = 0; gi < 2; gi++) {
+  shine[gi].sprite = Sprite();
+  shine[gi].sprite.SetZ(3 + gi);
+  shine[gi].sprite.SetOpacity(0);
+  shine[gi].idx = -1;
+  shine[gi].gen = -1;
+  shine[gi].x = -99999;
+  shine[gi].op = 0;
+}
+
+bar_track = Sprite();  bar_track.SetZ(5);  bar_track.SetOpacity(0);
+bar_fill  = Sprite();  bar_fill.SetZ(6);   bar_fill.SetOpacity(0);
+for (gi = 0; gi < 3; gi++) { dots[gi] = Sprite(); dots[gi].SetZ(5); dots[gi].SetOpacity(0); }
+progress_target = 0;
+progress_shown = 0;
+bar_cur_w = -1;
+
+entry_sprite = Sprite();  entry_sprite.SetZ(20);  entry_sprite.SetOpacity(0);
+bullet_count = 0;
+bullet[0] = 0;
+bullets_shown = 0;
+ui_mode = "normal";                              # "normal", "password", "question"
+
+# Textes : 0 = invite, 1 = Verr. Maj, 2 = message, 3 = état, 4 = saisie (question)
+for (gi = 0; gi < 5; gi++) {
+  txt[gi].sprite = Sprite();
+  txt[gi].sprite.SetZ(30);
+  txt[gi].sprite.SetOpacity(0);
+  txt[gi].str = "";
+  txt[gi].size = FONT_SIZE;
+  txt[gi].a = 0.9;
+  txt[gi].visible = 0;
+}
+txt[0].fy = FIELD_Y - 0.050;
+txt[1].fy = FIELD_Y + 0.045;
+txt[2].fy = 0.915;
+txt[3].fy = 0.955;
+txt[4].fy = FIELD_Y;
+caps_on = 0;
+msg_current = "";
+
+# ------------------------------------------------------------- LAYOUT ------
+fun draw_text (n) {
+  local.img = 0;
+  local.fs = iround(txt[n].size * UI);
+  if (txt[n].visible && txt[n].str != "") {
+    img = Image.Text(txt[n].str, TEXT_R, TEXT_G, TEXT_B, 1, FONT_FAMILY + " " + fs, "center");
+    if (img) {
+      txt[n].sprite.SetImage(img);
+      txt[n].sprite.SetPosition(iround(CX - img.GetWidth() / 2),
+                                iround(SY + SH * txt[n].fy - img.GetHeight() / 2), 30);
+      txt[n].sprite.SetOpacity(txt[n].a);
+    }
+  } else {
+    txt[n].sprite.SetOpacity(0);
+  }
+}
+
+fun set_text (n, str, size, a) {
+  txt[n].str = str;
+  txt[n].size = size;
+  txt[n].a = a;
+  txt[n].visible = 1;
+  draw_text(n);
+}
+
+fun hide_text (n) {
+  txt[n].visible = 0;
+  txt[n].sprite.SetOpacity(0);
+}
+
+fun place_static () {
+  local.n = 0;
+  local.bw = 0;
+  local.bh = 0;
+  local.d = 0;
+  # Progression : sous le médaillon et son ombre
+  global.PY = iround(CY + CONTENT_H / 2 + CONTENT_H * 0.17);
+  bw = iround(CONTENT_H * 0.55);
+  bh = clamp(iround(2 * UI), 1, 6);
+  global.BAR_W = bw;
+  global.BAR_H = bh;
+  global.BAR_X = iround(CX - bw / 2);
+  bar_track.SetImage(bar_raw.Scale(bw, bh));
+  bar_track.SetPosition(BAR_X, PY, 5);
+  bar_fill.SetPosition(BAR_X, PY, 6);
+  global.bar_cur_w = -1;
+  d = clamp(iround(6 * UI), 3, 16);
+  global.dot_img = dot_raw.Scale(d, d);
+  for (n = 0; n < 3; n++) {
+    dots[n].SetImage(dot_img);
+    dots[n].SetPosition(iround(CX + (n - 1) * d * 3 - d / 2), iround(PY - d / 2), 5);
+  }
+  # Champ de mot de passe
+  global.FIELD_W = iround(300 * UI);
+  global.FIELD_H = iround(32 * UI);
+  global.FIELD_CY = iround(SY + SH * FIELD_Y);
+  entry_sprite.SetImage(entry_raw.Scale(FIELD_W, FIELD_H));
+  entry_sprite.SetPosition(iround(CX - FIELD_W / 2), iround(FIELD_CY - FIELD_H / 2), 20);
+  global.BULLET_D = clamp(iround(8 * UI), 4, 20);
+  global.BULLET_SP = iround(BULLET_D * 1.8);
+  global.bullet_img = dot_raw.Scale(BULLET_D, BULLET_D);
+  for (n = 0; n < bullet_count; n++) bullet[n].SetImage(bullet_img);
+  if (ui_mode == "password") show_bullets(bullets_shown);
+  for (n = 0; n < 5; n++) draw_text(n);
+}
+
+fun layout () {
+  local.ch = 0;
+  local.img = 0;
+  if (Window.GetWidth() > 0 && Window.GetHeight() > 0) {
+    global.SW = Window.GetWidth();
+    global.SH = Window.GetHeight();
+    global.SX = Window.GetX();
+    global.SY = Window.GetY();
+    global.UI = clamp(SH / 1080, 0.7, 2.5);       # échelle de l'interface
+    ch = SH * MEDALLION_HEIGHT;
+    if (MEDALLION_MAX_PX > 0 && ch > MEDALLION_MAX_PX) ch = MEDALLION_MAX_PX;
+    global.CONTENT_H = ch;
+    global.K = ch * (1 + 2 * GEN_PADDING) / BASE_H;   # base -> écran (ratio constant)
+    global.LOGO_W = iround(BASE_W * K);
+    global.LOGO_H = iround(BASE_H * K);
+    global.SHINE_DW = iround(SHINE_W * K);
+    global.CX = SX + SW / 2;
+    global.CY = SY + SH * CENTER_Y;
+    global.LX = iround(CX - LOGO_W / 2);
+    global.LY = iround(CY - LOGO_H / 2);
+    img = Image("shadow.png");
+    global.SHADOW_DW = iround(img.GetWidth() * K);
+    global.SHADOW_DH = iround(img.GetHeight() * K);
+    shadow_sprite.SetImage(img.Scale(SHADOW_DW, SHADOW_DH));
+    global.SHX = iround(CX - SHADOW_DW / 2);
+    global.SHY = iround(CY - SHADOW_DH / 2);
+    global.layout_gen = layout_gen + 1;
+    place_static();
+  }
+}
+
+layout();
+cur_logo = -1;
+cur_dx = -99999;
+cur_sdx = -99999;
+cur_gen = -1;
+fade_level = 0;
+
+# ------------------------------------------------------------ REFLET -------
+fun show_shine (n, i, o, dx) {
+  local.x = 0;
+  if (shine[n].idx != i || shine[n].gen != layout_gen) {
+    shine[n].sprite.SetImage(get_shine(i));
+    shine[n].sprite.SetY(LY);
+    shine[n].idx = i;
+    shine[n].gen = layout_gen;
+  }
+  x = LX + dx + iround(shine_left(i) * K);
+  if (shine[n].x != x) {
+    shine[n].sprite.SetX(x);
+    shine[n].x = x;
+  }
+  if (shine[n].op != o) {
+    shine[n].sprite.SetOpacity(o);
+    shine[n].op = o;
+  }
+}
+
+fun hide_shine (n) {
+  if (shine[n].op != 0) {
+    shine[n].sprite.SetOpacity(0);
+    shine[n].op = 0;
+  }
+}
+
+# ----------------------------------------------------------- ANIMATION -----
+fun refresh_callback () {
+  local.t = 0; local.f = 0; local.tilt = 0; local.k = 0; local.dx = 0; local.sdx = 0;
+  local.ct = 0; local.period = 0; local.pt = 0; local.p = 0; local.op = 0;
+  local.pos = 0; local.i0 = 0; local.fr = 0; local.w = 0; local.n = 0; local.relayout = 0;
+
+  global.tick = tick + 1;
+  t = tick / tick_rate;
+  relayout = (cur_gen != layout_gen);
+
+  # Fondu d'entrée : fond + médaillon + ombre
+  if (fade_level < 1) {
+    if (FADE_IN > 0) f = smooth(t / FADE_IN); else f = 1;
+    global.fade_level = f;
+    Window.SetBackgroundTopColor(BG_TOP_R * f, BG_TOP_G * f, BG_TOP_B * f);
+    Window.SetBackgroundBottomColor(BG_BOT_R * f, BG_BOT_G * f, BG_BOT_B * f);
+    logo_sprite.SetOpacity(f);
+    shadow_sprite.SetOpacity(SHADOW_OPACITY * f);
+    if (progress_style == "bar" && ui_mode == "normal") {
+      bar_track.SetOpacity(0.12 * f);
+      if (bar_cur_w >= 1) bar_fill.SetOpacity(0.55 * f);
+    }
+  }
+
+  # Balancier : sinusoïde lente -> image pré-inclinée la plus proche + décalage
+  tilt = Math.Sin(2 * Math.Pi * t / SWING_PERIOD);
+  k = clamp(iround((SWING_DEG * tilt + GEN_SWING_MAX_DEG) / GEN_SWING_STEP_DEG), 0, GEN_LOGO_COUNT - 1);
+  dx = iround(SWING_PX * UI * tilt);
+  if (k != cur_logo || relayout) {
+    logo_sprite.SetImage(get_logo(k));
+    global.cur_logo = k;
+  }
+  if (dx != cur_dx || relayout) {
+    logo_sprite.SetPosition(LX + dx, LY, 2);
+    global.cur_dx = dx;
+  }
+  sdx = iround(dx * SHADOW_PARALLAX);
+  if (sdx != cur_sdx || relayout) {
+    shadow_sprite.SetPosition(SHX + sdx, SHY, 1);
+    global.cur_sdx = sdx;
+  }
+  global.cur_gen = layout_gen;
+
+  # Reflet : un passage de SHINE_DURATION s, puis SHINE_PAUSE s de pause
+  ct = t - SHINE_DELAY;
+  if (ct >= 0) {
+    period = SHINE_DURATION + SHINE_PAUSE;
+    pt = ct - ifloor(ct / period) * period;
+    if (pt < SHINE_DURATION) {
+      p = pt / SHINE_DURATION;
+      p = 0.6 * p + 0.4 * smooth(p) + SHINE_SYNC * tilt;    # léger ease + synchro balancier
+      op = SHINE_OPACITY * fade_level * (1 + SHINE_TILT_GAIN * tilt);
+    }
+  }
+  if (op > 0) {
+    pos = clamp(p, 0, 1) * (GEN_SHINE_FRAMES - 1);
+    if (SHINE_SMOOTH) {
+      i0 = clamp(ifloor(pos), 0, GEN_SHINE_FRAMES - 2);
+      fr = pos - i0;
+      show_shine(0, i0, Math.Int((1 - fr) * op * 100) / 100, dx);
+      show_shine(1, i0 + 1, Math.Int(fr * op * 100) / 100, dx);
+    } else {
+      show_shine(0, clamp(iround(pos), 0, GEN_SHINE_FRAMES - 1), op, dx);
+      hide_shine(1);
+    }
+  } else {
+    hide_shine(0);
+    hide_shine(1);
+  }
+
+  # Progression
+  if (ui_mode == "normal" && progress_style == "bar") {
+    global.progress_shown = progress_shown + (progress_target - progress_shown) * 0.08;
+    w = iround(BAR_W * clamp(progress_shown, 0, 1));
+    if (w != bar_cur_w) {
+      if (w >= 1) {
+        bar_fill.SetImage(bar_raw.Scale(w, BAR_H));
+        bar_fill.SetOpacity(0.55 * fade_level);
+      } else {
+        bar_fill.SetOpacity(0);
+      }
+      global.bar_cur_w = w;
+    }
+  }
+  if (ui_mode == "normal" && progress_style == "dots") {
+    for (n = 0; n < 3; n++)
+      dots[n].SetOpacity(fade_level * (0.2 + 0.5 * (0.5 + 0.5 * Math.Sin(2 * Math.Pi * t / 1.4 - n * 0.9))));
+  }
+
+  # Verr. Maj pendant la saisie (Plymouth >= 22 seulement)
+  if (ui_mode == "password" && Plymouth.GetCapslockState) {
+    if (Plymouth.GetCapslockState() != caps_on) {
+      global.caps_on = Plymouth.GetCapslockState();
+      if (caps_on) set_text(1, "Verr. Maj activé", FONT_SIZE - 1, 0.6); else hide_text(1);
+    }
+  }
+}
+
+Plymouth.SetRefreshFunction(refresh_callback);
+
+# ----------------------------------------------------------- PROGRESSION ---
+fun progress_callback (duration, progress) {
+  global.progress_target = progress;
+}
+Plymouth.SetBootProgressFunction(progress_callback);
+
+fun set_progress_visible (v) {
+  local.n = 0;
+  if (progress_style == "bar") {
+    bar_track.SetOpacity(0.12 * v * fade_level);
+    if (bar_cur_w >= 1) bar_fill.SetOpacity(0.55 * v * fade_level);
+  }
+  if (progress_style == "dots" && !v) {
+    for (n = 0; n < 3; n++) dots[n].SetOpacity(0);
+  }
+}
+
+# ------------------------------------------------- MOT DE PASSE (LUKS) -----
+# Plymouth gère seul le clavier et transmet la saisie à cryptsetup ; le script
+# ne fait qu'afficher l'invite et des points. Il ne peut pas bloquer le déchiffrement.
+fun show_bullets (count) {
+  local.i = 0;
+  local.nb = count;
+  local.maxb = Math.Int((FIELD_W - FIELD_H) / BULLET_SP);
+  local.x0 = 0;
+  local.y = iround(FIELD_CY - BULLET_D / 2);
+  if (nb > maxb) nb = maxb;
+  x0 = iround(CX - (nb * BULLET_SP - (BULLET_SP - BULLET_D)) / 2);
+  for (i = 0; i < nb; i++) {
+    if (i >= bullet_count) {
+      global.bullet[i] = Sprite(bullet_img);
+      global.bullet_count = i + 1;
+    }
+    bullet[i].SetPosition(x0 + i * BULLET_SP, y, 21);
+    bullet[i].SetOpacity(0.9);
+  }
+  for (i = nb; i < bullet_count; i++) bullet[i].SetOpacity(0);
+}
+
+fun display_password_callback (prompt, bullets) {
+  global.ui_mode = "password";
+  global.bullets_shown = bullets;
+  set_progress_visible(0);
+  entry_sprite.SetOpacity(1);
+  if (prompt == "") set_text(0, "Phrase de passe", FONT_SIZE, 0.85);
+  else set_text(0, prompt, FONT_SIZE, 0.85);
+  hide_text(4);
+  show_bullets(bullets);
+}
+
+fun display_question_callback (prompt, entry) {
+  global.ui_mode = "question";
+  set_progress_visible(0);
+  entry_sprite.SetOpacity(1);
+  show_bullets(0);
+  set_text(0, prompt, FONT_SIZE, 0.85);
+  set_text(4, entry, FONT_SIZE, 0.95);
+}
+
+fun display_normal_callback () {
+  global.ui_mode = "normal";
+  global.caps_on = 0;
+  entry_sprite.SetOpacity(0);
+  show_bullets(0);
+  hide_text(0);
+  hide_text(1);
+  hide_text(4);
+  set_progress_visible(1);
+}
+
+Plymouth.SetDisplayPasswordFunction(display_password_callback);
+Plymouth.SetDisplayQuestionFunction(display_question_callback);
+Plymouth.SetDisplayNormalFunction(display_normal_callback);
+
+# ------------------------------------------------------------ MESSAGES -----
+fun message_callback (text) {
+  global.msg_current = text;
+  set_text(2, text, FONT_SIZE, 0.85);
+}
+
+fun hide_message_callback (text) {
+  if (text == msg_current) hide_text(2);
+}
+
+fun update_status_callback (status) {
+  if (SHOW_STATUS) set_text(3, status, FONT_SIZE - 2, 0.45);
+}
+
+Plymouth.SetDisplayMessageFunction(message_callback);
+Plymouth.SetHideMessageFunction(hide_message_callback);
+Plymouth.SetUpdateStatusFunction(update_status_callback);
+
+# ------------------------------------------------ HOTPLUG / FIN ------------
+# Plymouth >= 22 : écran branché/retiré ou passage simpledrm -> pilote KMS.
+fun hotplug_callback () {
+  layout();
+}
+if (Plymouth.SetDisplayHotplugFunction) Plymouth.SetDisplayHotplugFunction(hotplug_callback);
+
+# À la sortie (éventuellement --retain-splash) : image propre, sans reflet figé.
+fun quit_callback () {
+  hide_shine(0);
+  hide_shine(1);
+  logo_sprite.SetOpacity(1);
+}
+Plymouth.SetQuitFunction(quit_callback);

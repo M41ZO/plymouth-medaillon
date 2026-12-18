@@ -1,0 +1,4 @@
+# Fins de ligne cohérentes (les scripts Plymouth doivent rester en LF).
+* text=auto eol=lf
+*.png binary
+*.gif binary
